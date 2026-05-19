@@ -15,6 +15,14 @@ from PIL import Image, ImageOps
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
+# ComfyUI 中断检测
+try:
+    import comfy.model_management as model_management
+    COMFY_INTERRUPT_AVAILABLE = True
+except ImportError:
+    COMFY_INTERRUPT_AVAILABLE = False
+    print("[WARN] comfy.model_management not available, interrupt detection disabled")
+
 # 线程本地存储,用于 Session 复用
 thread_local = threading.local()
 
@@ -147,6 +155,20 @@ def base64_to_tensor(b64_string: str):
         return None
 
 
+def _check_interrupt():
+    """检查 ComfyUI 中断信号"""
+    if COMFY_INTERRUPT_AVAILABLE and model_management.processing_interrupted():
+        raise RuntimeError("用户在 ComfyUI 中中断了操作")
+
+
+def _interruptible_sleep(seconds):
+    """可中断的睡眠：每0.5秒检查一次中断信号"""
+    import time
+    for _ in range(int(seconds * 2)):
+        _check_interrupt()
+        time.sleep(0.5)
+
+
 def make_api_request(url: str, headers: dict, payload: dict, timeout: int = 120, max_retries: int = 3, backoff: int = 2, verbose: bool = False):
     """发送 API 请求（支持重试）"""
     import time
@@ -160,15 +182,17 @@ def make_api_request(url: str, headers: dict, payload: dict, timeout: int = 120,
     
     for attempt in range(1, max_retries + 1):
         try:
+            _check_interrupt()
+            
             # 清理上次重试的 response
             if response is not None:
                 response.close()
                 response = None
             
             if attempt > 1:
-                wait_time = min(backoff ** (attempt - 1), 20)  # 指数退避: 2s, 4s, 8s, 最大20s
+                wait_time = min(backoff ** (attempt - 1), 20)
                 print(f"[INFO] 第 {attempt} 次重试，等待 {wait_time} 秒...")
-                time.sleep(wait_time)
+                _interruptible_sleep(wait_time)
             
             # 使用线程本地 Session (连接池复用)
             session = get_session()
@@ -259,6 +283,7 @@ def make_api_request(url: str, headers: dict, payload: dict, timeout: int = 120,
 
 class GeminiBananaNode:
     """Gemini Banana 图片生成节点 - 支持文生图、图生图、多图融合"""
+    DISPLAY_NAME = "artsmcp-gemini-image"
     
     def __init__(self):
         self.verbose = False  # 默认关闭详细日志
@@ -330,11 +355,15 @@ class GeminiBananaNode:
                 "参考图片2": ("IMAGE", {}),
                 "参考图片3": ("IMAGE", {}),
                 "参考图片4": ("IMAGE", {}),
+                "参考图片5": ("IMAGE", {}),
+                "参考图片6": ("IMAGE", {}),
+                "参考图片7": ("IMAGE", {}),
+                "参考图片8": ("IMAGE", {}),
             }
         }
     
-    RETURN_TYPES = ("IMAGE",)
-    RETURN_NAMES = ("图片输出",)
+    RETURN_TYPES = ("IMAGE", "IMAGE", "IMAGE", "IMAGE", "IMAGE")
+    RETURN_NAMES = ("输出1", "输出2", "输出3", "输出4", "输出5")
     FUNCTION = "generate_image"
     CATEGORY = CATEGORY
     OUTPUT_NODE = False  # 标明这不是输出节点
@@ -351,7 +380,7 @@ class GeminiBananaNode:
         if enable_multiline:
             prompts = [line.strip() for line in prompt.split('\n') if line.strip()]
             print("\n" + "="*60)
-            print("[Gemini-Banana] 启用分行提示词模式")
+            print("[Gemini-Image] 启用分行提示词模式")
             print(f"  - 拆分后提示词数量: {len(prompts)}")
             print(f"  - 每行并发请求数: {concurrent_requests}")
             print(f"  - 总任务数: {len(prompts)} 行 × {concurrent_requests} 并发 = {len(prompts) * concurrent_requests} 张图")
@@ -361,17 +390,17 @@ class GeminiBananaNode:
         else:
             prompts = [prompt]
             print("\n" + "="*60)
-            print("[Gemini-Banana] 完整提示词模式")
+            print("[Gemini-Image] 完整提示词模式")
             print(f"  - 提示词: {prompt[:50]}...")
             print(f"  - 并发请求数: {concurrent_requests}")
             print(f"  - 总任务数: {concurrent_requests} 张图")
             print("="*60 + "\n")
         return prompts
     
-    def _prepare_input_images(self, image1, image2, image3, image4):
+    def _prepare_input_images(self, image1, image2, image3, image4, image5=None, image6=None, image7=None, image8=None):
         """收集和转换输入图片"""
         input_images = []
-        for img in [image1, image2, image3, image4]:
+        for img in [image1, image2, image3, image4, image5, image6, image7, image8]:
             if img is not None:
                 input_images.append(img)
         
@@ -454,6 +483,11 @@ class GeminiBananaNode:
             future_to_task = {executor.submit(send_single_request, task): task for task in request_tasks}
             
             for future in as_completed(future_to_task):
+                if COMFY_INTERRUPT_AVAILABLE and model_management.processing_interrupted():
+                    print(f"\n[INFO] 用户中断，正在取消剩余请求...")
+                    for f in future_to_task:
+                        f.cancel()
+                    raise RuntimeError("用户在 ComfyUI 中中断了操作")
                 task_result = future.result()
                 all_results.append(task_result)
         
@@ -586,6 +620,11 @@ class GeminiBananaNode:
             future_to_download = {executor.submit(download_single_image, task): task for task in download_tasks}
             
             for future in as_completed(future_to_download):
+                if COMFY_INTERRUPT_AVAILABLE and model_management.processing_interrupted():
+                    print(f"\n[INFO] 用户中断，正在取消剩余下载...")
+                    for f in future_to_download:
+                        f.cancel()
+                    raise RuntimeError("用户在 ComfyUI 中中断了操作")
                 result = future.result()
                 download_results.append(result)
         
@@ -784,9 +823,9 @@ class GeminiBananaNode:
             prompts = self._prepare_prompts(prompt, enable_multiline, concurrent_requests)
             
             # 步骤2: 准备输入图片
-            input_images = [参考图片1, 参考图片2, 参考图片3, 参考图片4]
+            input_images = [参考图片1, 参考图片2, 参考图片3, 参考图片4, 参考图片5, 参考图片6, 参考图片7, 参考图片8]
             input_images = [img for img in input_images if img is not None]
-            image_urls = self._prepare_input_images(参考图片1, 参考图片2, 参考图片3, 参考图片4)
+            image_urls = self._prepare_input_images(参考图片1, 参考图片2, 参考图片3, 参考图片4, 参考图片5, 参考图片6, 参考图片7, 参考图片8)
             
             # 步骤3: 构建请求任务
             request_tasks = self._build_request_tasks(
@@ -810,8 +849,22 @@ class GeminiBananaNode:
             # 步骤7: 合并 tensor
             batch_tensor = self._merge_tensors(output_tensors, prompts, concurrent_requests, enable_multiline)
             
-            print(f"[INFO] ✅ 节点执行完毕，返回结果")
-            return (batch_tensor,)
+            # 处理多输出端口，最多返回5张图片，每个端口一张
+            output_list = []
+            max_output = 5
+            # 从output_tensors中提取每张图片
+            for i in range(min(len(output_tensors), max_output)):
+                # 单张图片保持 [H, W, C] 格式
+                img_tensor = output_tensors[i]
+                # 增加批次维度保持格式一致 [1, H, W, C]
+                output_list.append(img_tensor.unsqueeze(0))
+            
+            # 不足5个的补None
+            while len(output_list) < max_output:
+                output_list.append(None)
+            
+            print(f"[INFO] ✅ 节点执行完毕，返回{len([x for x in output_list if x is not None])}张图片到输出端口")
+            return tuple(output_list)
             
         except Exception as e:
             # 所有异常统一处理
@@ -883,9 +936,13 @@ class GeminiBananaNode:
 
 # ComfyUI 节点映射
 NODE_CLASS_MAPPINGS = {
-    "GeminiBananaNode": GeminiBananaNode
+    "GeminiBananaNode": GeminiBananaNode,
+    "artsmcp-gemini-image": GeminiBananaNode,
+    "GeminiNode": GeminiBananaNode,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
-    "GeminiBananaNode": "artsmcp-gemini-banana"
+    "GeminiBananaNode": "artsmcp-gemini-image",
+    "artsmcp-gemini-image": "artsmcp-gemini-image",
+    "GeminiNode": "artsmcp-gemini-image",
 }

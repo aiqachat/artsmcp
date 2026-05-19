@@ -1,5 +1,193 @@
  更新日志
 
+## v2.11.0 (2026-05-19)
+
+### 🚀 统一 API 认证与批量生成优化
+
+#### ✨ 核心变更
+
+**1. API 认证方式统一更新**
+
+所有 Gemini 系列节点的认证方式统一为 `Authorization: Bearer <token>`，与 curl 示例一致。
+
+**变更内容**：
+- ✅ **Gemini 3.1 Image**：移除 URL 参数 `?key=xxx`，改用 `Authorization: Bearer <api_key>`
+- ✅ **Nano Banana**：移除 URL 参数 `?key=xxx`，改用 `Authorization: Bearer <api_key>`
+- ✅ **Gemini Banana**：保持 `Authorization: Bearer <api_key>`（已有正确实现）
+- ✅ **移除** `x-goog-api-key` 请求头支持
+- ✅ **统一** 所有 Gemini 系列节点的认证方式
+
+**技术实现**：
+```python
+# 修改前
+api_url = f"{base_url}/models/{model_name}:generateContent?key={API密钥}"
+headers = {
+    "x-goog-api-key": API密钥,
+    "Content-Type": "application/json"
+}
+
+# 修改后
+api_url = f"{base_url}/models/{model_name}:generateContent"
+headers = {
+    "Authorization": f"Bearer {API密钥}",
+    "Content-Type": "application/json"
+}
+```
+
+**兼容说明**：
+- ⚠️ **破坏性变更**：API 认证方式变更
+- 📝 更新 API 文档，说明新的认证方式
+
+---
+
+**2. 批量生成输出格式统一**
+
+所有图片生成节点统一为单端口批次输出，不再使用多端口。
+
+**变更内容**：
+- ✅ **Gemini 3.1 Image**：从 5 端口改为 1 端口批次输出
+- ✅ **Nano Banana**：从 5 端口改为 1 端口批次输出
+- ✅ **统一** 输出格式为 `[N, H, W, C]` 批次 tensor
+- ✅ **简化** 用户工作流，减少连线
+
+**技术实现**：
+```python
+# 修改前
+RETURN_TYPES = ("IMAGE", "IMAGE", "IMAGE", "IMAGE", "IMAGE")
+RETURN_NAMES = ("输出1", "输出2", "输出3", "输出4", "输出5")
+# 输出多张图片到不同端口
+
+# 修改后
+RETURN_TYPES = ("IMAGE",)
+RETURN_NAMES = ("图片",)
+# 所有图片合并为一个批次 tensor [N, H, W, C]
+batch_tensor = torch.stack(image_tensors, dim=0)
+return (batch_tensor,)
+```
+
+**输出示例**：
+```
+输入：3行提示词 × 2并发 = 6张图片
+输出：单个批次 tensor，形状 [6, 1024, 1024, 3]
+```
+
+---
+
+**3. API 路径自动补全优化**
+
+自动补全 `/v1beta` 路径，避免 405 方法不允许错误。
+
+**变更内容**：
+- ✅ **Gemini 3.1 Image**：自动检测并补全 `/v1beta` 路径
+- ✅ **Nano Banana**：自动检测并补全 `/v1beta` 路径
+- ✅ **智能判断**：如果 URL 已包含 `/v1beta` 则不重复添加
+- ✅ **修复** 405 错误问题
+
+**技术实现**：
+```python
+# 自动补全 v1beta 路径
+base_url = base_url.rstrip('/')
+if "/v1beta" not in base_url:
+    base_url = f"{base_url}/v1beta"
+api_url = f"{base_url}/models/{model_name}:generateContent"
+```
+
+**使用示例**：
+```
+用户输入：https://ai.artsapi.com/
+自动补全：https://ai.artsapi.com/v1beta/models/...
+请求成功 ✅
+
+用户输入：https://ai.artsapi.com/v1beta
+自动跳过：https://ai.artsapi.com/v1beta/models/...
+请求成功 ✅
+```
+
+---
+
+**4. Gemini 3.1 Image 分行提示词功能**
+
+为 Gemini 3.1 Image 节点新增完整的分行提示词和批量生成功能。
+
+**新增功能**：
+- ✅ **启用分行提示词**：按行拆分提示词，每行独立处理
+- ✅ **并发请求**：支持每行多次并发
+- ✅ **多图参考**：支持 1-14 张参考图片
+- ✅ **完整日志**：详细的调试信息输出
+
+**新增参数**：
+
+| 参数 | 类型 | 说明 | 默认值 |
+|------|------|------|--------|
+| 启用分行提示词 | BOOLEAN | 是否按行拆分提示词 | False |
+
+**使用示例**：
+```
+Gemini 3.1 Image
+  ├─ 提示词: "请为黑客帝国设计一张高品质的3D海报
+             请为阿凡达设计一张高品质的3D海报
+             请为星际穿越设计一张高品质的3D海报"
+  ├─ 启用分行提示词: True ☑
+  ├─ 并发请求数: 2
+  └─ 图片 ──→ SaveImage (输出6张图片: 3行×2并发)
+```
+
+---
+
+#### 📝 文档更新
+
+**README.md**：
+- ✅ 更新项目列表，新增 Gemini 3.1 Image
+- ✅ 新增 Gemini 3.1 Image 完整文档章节
+- ✅ 添加请求示例（Gemini 原生格式）
+- ✅ 添加参数说明表
+- ✅ 添加功能模式说明
+- ✅ 添加使用示例（文生图/图生图/多图/批量）
+- ✅ 添加输出格式说明（单端口批次）
+
+**UPDATE.md**：
+- ✅ 新增 v2.11.0 版本更新日志
+- ✅ 详细记录认证方式变更
+- ✅ 记录输出格式统一
+- ✅ 记录路径自动补全
+- ✅ 记录 Gemini 3.1 分行提示词功能
+
+**.gitignore**：
+- ✅ 保留子项目特定规则
+- ✅ 添加 `__pycache__/` 和 `config.ini` 忽略
+- ✅ 移除通用规则（由根目录处理）
+
+---
+
+#### 🔧 配置更新
+
+**Gemini 3.1 Image 默认 API 地址**：
+```python
+# 修改前
+default: "https://api.artsapi.com/api/v1beta"
+
+# 修改后
+default: "https://ai.artsapi.com/"
+```
+
+---
+
+#### ✅ 向后兼容
+
+**兼容性说明**：
+- ⚠️ **认证方式**：需要更新 API Key 的使用方式
+- ⚠️ **输出格式**：工作流需要更新连线
+- ✅ **参数兼容**：其他参数保持不变
+- ✅ **功能兼容**：所有原有功能继续支持
+
+**迁移指南**：
+1. 更新节点到 v2.11.0
+2. 检查 API 认证配置（确保使用 Bearer Token）
+3. 更新工作流连线（从多端口改为单端口）
+4. 测试批量生成功能
+
+---
+
 ## v2.10.1 (2026-01-13)
 
 ### 🎬 Doubao Seedance - 模型分辨率支持更新

@@ -27,11 +27,20 @@ else:
     with CONFIG_PATH.open("w", encoding="utf-8") as fp:
         CONFIG.write(fp)
 
+# ComfyUI 中断检测
+try:
+    import comfy.model_management as model_management
+    COMFY_INTERRUPT_AVAILABLE = True
+except ImportError:
+    COMFY_INTERRUPT_AVAILABLE = False
+    print("[WARN] comfy.model_management not available, interrupt detection disabled")
+
 class DoubaoSeedreamNode:
     """
     ComfyUI节点：使用Doubao Seedream API进行图片生成
     支持文生图、图生图、图生组图、多图融合
     """
+    DISPLAY_NAME = "artsmcp-seedream"
     
     def __init__(self):
         self.verbose = False  # 默认关闭详细日志
@@ -92,6 +101,30 @@ class DoubaoSeedreamNode:
                     "description": "第二张输入图片，用于多图融合或图生组图",
                     "label": "输入图片2"
                 }),
+                "输入图片3": ("IMAGE", {
+                    "description": "第三张输入图片，用于多图融合",
+                    "label": "输入图片3"
+                }),
+                "输入图片4": ("IMAGE", {
+                    "description": "第四张输入图片，用于多图融合",
+                    "label": "输入图片4"
+                }),
+                "输入图片5": ("IMAGE", {
+                    "description": "第五张输入图片，用于多图融合",
+                    "label": "输入图片5"
+                }),
+                "输入图片6": ("IMAGE", {
+                    "description": "第六张输入图片，用于多图融合",
+                    "label": "输入图片6"
+                }),
+                "输入图片7": ("IMAGE", {
+                    "description": "第七张输入图片，用于多图融合",
+                    "label": "输入图片7"
+                }),
+                "输入图片8": ("IMAGE", {
+                    "description": "第八张输入图片，用于多图融合",
+                    "label": "输入图片8"
+                }),
                 "最大图片数量": ("INT", {
                     "default": 0,
                     "min": 0,
@@ -143,8 +176,8 @@ class DoubaoSeedreamNode:
             }
         }
     
-    RETURN_TYPES = ("IMAGE",)
-    RETURN_NAMES = ("图片输出",)
+    RETURN_TYPES = ("IMAGE", "IMAGE", "IMAGE", "IMAGE", "IMAGE")
+    RETURN_NAMES = ("输出1", "输出2", "输出3", "输出4", "输出5")
     FUNCTION = "generate_image"
     CATEGORY = CATEGORY
     OUTPUT_NODE = False
@@ -205,6 +238,17 @@ class DoubaoSeedreamNode:
             print(f"Error downloading/converting image from URL: {e}")
             return None
     
+    def _check_interrupt(self):
+        """检查 ComfyUI 中断信号"""
+        if COMFY_INTERRUPT_AVAILABLE and model_management.processing_interrupted():
+            raise RuntimeError("用户在 ComfyUI 中中断了操作")
+    
+    def _interruptible_sleep(self, seconds):
+        """可中断的睡眠：每0.5秒检查一次中断信号"""
+        for _ in range(int(seconds * 2)):
+            self._check_interrupt()
+            time.sleep(0.5)
+    
     def call_api(self, host, path, payload, headers, timeout, max_retries, request_id=None):
         """
         使用http.client调用API,支持指数退避重试机制
@@ -217,6 +261,8 @@ class DoubaoSeedreamNode:
         
         for attempt in range(1, total_attempts + 1):
             try:
+                self._check_interrupt()
+                
                 print(f"{prefix}[尝试 {attempt}/{max_retries}] 正在调用API...")
                 
                 context = ssl.create_default_context()
@@ -242,9 +288,9 @@ class DoubaoSeedreamNode:
                     last_error = (res.status, error_msg)
                     
                     if attempt < total_attempts:
-                        wait_time = min(2 ** (attempt - 1), 30)  # 指数退避,最多30秒
+                        wait_time = min(2 ** (attempt - 1), 30)
                         print(f"{prefix}[重试] 等待 {wait_time} 秒后重试...")
-                        time.sleep(wait_time)
+                        self._interruptible_sleep(wait_time)
                         continue
                 else:
                     # 客户端错误(4xx)不重试
@@ -257,7 +303,7 @@ class DoubaoSeedreamNode:
                 if attempt < total_attempts:
                     wait_time = min(2 ** (attempt - 1), 30)
                     print(f"{prefix}[重试] 等待 {wait_time} 秒后重试...")
-                    time.sleep(wait_time)
+                    self._interruptible_sleep(wait_time)
                     continue
                     
             except Exception as e:
@@ -267,7 +313,7 @@ class DoubaoSeedreamNode:
                 if attempt < total_attempts:
                     wait_time = min(2 ** (attempt - 1), 30)
                     print(f"{prefix}[重试] 等待 {wait_time} 秒后重试...")
-                    time.sleep(wait_time)
+                    self._interruptible_sleep(wait_time)
                     continue
         
         # 所有重试都失败
@@ -401,8 +447,13 @@ class DoubaoSeedreamNode:
             # 提交所有任务
             futures = {executor.submit(single_request, i+1): i+1 for i in range(并发数)}
             
-            # 等待所有任务完成
+            # 等待所有任务完成,检查中断信号
             for future in as_completed(futures):
+                if COMFY_INTERRUPT_AVAILABLE and model_management.processing_interrupted():
+                    print(f"\n[INFO] 用户中断，正在取消剩余请求...")
+                    for f in futures:
+                        f.cancel()
+                    raise RuntimeError("用户在 ComfyUI 中中断了操作")
                 result = future.result()
                 results.append(result)
         
@@ -437,6 +488,7 @@ class DoubaoSeedreamNode:
         return results
     
     def generate_image(self, 提示词, API密钥, API地址, 模型, 宽度, 高度, 输入图片1=None, 输入图片2=None,
+                      输入图片3=None, 输入图片4=None, 输入图片5=None, 输入图片6=None, 输入图片7=None, 输入图片8=None,
                       最大图片数量=0, 并发请求数=1, 响应格式="url", 超时秒数=120, 最大重试次数=3, 启用分行提示词=False, 水印=False, 详细日志=False):
         """
         生成图片的主函数
@@ -543,6 +595,36 @@ class DoubaoSeedreamNode:
                             
                 if 输入图片2 is not None:
                     img_url = self.tensor_to_image_url(输入图片2)
+                    if img_url:
+                        images.append(img_url)
+                        
+                if 输入图片3 is not None:
+                    img_url = self.tensor_to_image_url(输入图片3)
+                    if img_url:
+                        images.append(img_url)
+                        
+                if 输入图片4 is not None:
+                    img_url = self.tensor_to_image_url(输入图片4)
+                    if img_url:
+                        images.append(img_url)
+                        
+                if 输入图片5 is not None:
+                    img_url = self.tensor_to_image_url(输入图片5)
+                    if img_url:
+                        images.append(img_url)
+                        
+                if 输入图片6 is not None:
+                    img_url = self.tensor_to_image_url(输入图片6)
+                    if img_url:
+                        images.append(img_url)
+                        
+                if 输入图片7 is not None:
+                    img_url = self.tensor_to_image_url(输入图片7)
+                    if img_url:
+                        images.append(img_url)
+                        
+                if 输入图片8 is not None:
+                    img_url = self.tensor_to_image_url(输入图片8)
                     if img_url:
                         images.append(img_url)
                             
@@ -676,6 +758,11 @@ class DoubaoSeedreamNode:
                           for i, payload_info in enumerate(all_payloads)}
                             
                 for future in as_completed(futures):
+                    if COMFY_INTERRUPT_AVAILABLE and model_management.processing_interrupted():
+                        print(f"\n[INFO] 用户中断，正在取消剩余请求...")
+                        for f in futures:
+                            f.cancel()
+                        raise RuntimeError("用户在 ComfyUI 中中断了操作")
                     result = future.result()
                     all_responses.append(result)
                         
@@ -794,15 +881,24 @@ class DoubaoSeedreamNode:
                         print(f"❌ [错误] 处理base64图片 {idx} 失败: {e}")
                 
                 if output_tensors:
-                    # 将所有tensor合并成一个批次
-                    batch_tensor = torch.cat(output_tensors, dim=0)
+                    # 处理多输出端口，最多返回5张图片，每个端口一张
+                    output_list = []
+                    max_output = 5
+                    # 从output_tensors中提取每张图片
+                    for i in range(min(len(output_tensors), max_output)):
+                        # 单张图片保持 [1, H, W, C] 格式
+                        img_tensor = output_tensors[i]
+                        output_list.append(img_tensor)
+                    
+                    # 不足5个的补None
+                    while len(output_list) < max_output:
+                        output_list.append(None)
+                    
                     print(f"\n{'='*60}")
                     print(f"[SUCCESS] ✅ 成功生成 {len(output_tensors)} 张图片!")
-                    print(f"[INFO] 批次尺寸: {batch_tensor.shape}")
-                    if 并发请求数 > 1:
-                        print(f"[INFO] 并发请求数: {并发请求数}")
+                    print(f"[INFO] 已分配 {len([x for x in output_list if x is not None])} 张图片到输出端口")
                     print(f"{'='*60}\n")
-                    return (batch_tensor,)
+                    return tuple(output_list)
             
             # 处理URL格式的图像
             if all_image_urls:
@@ -834,6 +930,11 @@ class DoubaoSeedreamNode:
                     
                     results = [None] * len(all_image_urls)
                     for future in as_completed(futures):
+                        if COMFY_INTERRUPT_AVAILABLE and model_management.processing_interrupted():
+                            print(f"\n[INFO] 用户中断，正在取消剩余下载...")
+                            for f in futures:
+                                f.cancel()
+                            raise RuntimeError("用户在 ComfyUI 中中断了操作")
                         idx, tensor = future.result()
                         if tensor is not None:
                             results[idx-1] = tensor
@@ -842,15 +943,24 @@ class DoubaoSeedreamNode:
                 output_tensors = [t for t in results if t is not None]
                 
                 if output_tensors:
-                    # 将所有tensor合并成一个批次
-                    batch_tensor = torch.cat(output_tensors, dim=0)
+                    # 处理多输出端口，最多返回5张图片，每个端口一张
+                    output_list = []
+                    max_output = 5
+                    # 从output_tensors中提取每张图片
+                    for i in range(min(len(output_tensors), max_output)):
+                        # 单张图片保持 [1, H, W, C] 格式
+                        img_tensor = output_tensors[i]
+                        output_list.append(img_tensor)
+                    
+                    # 不足5个的补None
+                    while len(output_list) < max_output:
+                        output_list.append(None)
+                    
                     print(f"\n{'='*60}")
                     print(f"[SUCCESS] ✅ 成功生成 {len(output_tensors)}/{len(all_image_urls)} 张图片!")
-                    print(f"[INFO] 批次尺寸: {batch_tensor.shape}")
-                    if 并发请求数 > 1:
-                        print(f"[INFO] 并发请求数: {并发请求数}")
+                    print(f"[INFO] 已分配 {len([x for x in output_list if x is not None])} 张图片到输出端口")
                     print(f"{'='*60}\n")
-                    return (batch_tensor,)
+                    return tuple(output_list)
                 
                 print("[ERROR] 下载所有图片失败")
                 raise ValueError("图片下载失败,请检查网络连接或响应格式")
@@ -867,10 +977,14 @@ class DoubaoSeedreamNode:
 
 # ComfyUI节点映射
 NODE_CLASS_MAPPINGS = {
-    "DoubaoSeedreamNode": DoubaoSeedreamNode
+    "DoubaoSeedreamNode": DoubaoSeedreamNode,
+    "artsmcp-seedream": DoubaoSeedreamNode,
+    "SeedreamNode": DoubaoSeedreamNode,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
-    "DoubaoSeedreamNode": "artsmcp-seedream"
+    "DoubaoSeedreamNode": "artsmcp-seedream",
+    "artsmcp-seedream": "artsmcp-seedream",
+    "SeedreamNode": "artsmcp-seedream",
 }
 

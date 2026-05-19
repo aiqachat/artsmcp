@@ -70,7 +70,7 @@ RESOLUTION_MAP = {
 
 
 def tensor_to_base64(image_tensor):
-    """将 ComfyUI tensor 转换为原始 base64 字符串（不含 data URI 前缀）"""
+    """将 ComfyUI tensor 转换为 base64 字符串"""
     if len(image_tensor.shape) > 3:
         image_tensor = image_tensor[0]
     
@@ -82,7 +82,26 @@ def tensor_to_base64(image_tensor):
     img_bytes = buffered.getvalue()
     base64_string = base64.b64encode(img_bytes).decode('utf-8')
     
-    return base64_string
+    return f"data:image/jpeg;base64,{base64_string}"
+
+
+def base64_to_tensor(base64_string: str):
+    """将 base64 字符串转换为 ComfyUI tensor"""
+    try:
+        img_data = base64.b64decode(base64_string)
+        pil_image = Image.open(io.BytesIO(img_data)).convert('RGB')
+        print(f"[DEBUG] 解析 base64 图片成功, 尺寸: {pil_image.size}")
+        
+        numpy_image = np.array(pil_image).astype(np.float32) / 255.0
+        tensor = torch.from_numpy(numpy_image)
+        
+        print(f"[SUCCESS] ✅ Base64 转换成功! Tensor shape: {tensor.shape}")
+        return tensor
+        
+    except Exception as e:
+        print(f"[ERROR] ❌ Base64 转换失败: {type(e).__name__}")
+        print(f"[ERROR] 错误详情: {e}")
+        return None
 
 
 def get_session():
@@ -101,72 +120,18 @@ def get_session():
     return thread_local.session
 
 
-def download_image_to_tensor(url: str, timeout: int = 60):
-    """从 URL 下载图片并转换为 tensor"""
-    response = None
-    try:
-        print(f"\n[DEBUG] 开始下载图片")
-        print(f"[DEBUG] 图片URL: {url[:100]}...")
-        print(f"[DEBUG] 下载超时: {timeout}秒")
-        
-        download_start_time = time.time()
-        session = get_session()
-        response = session.get(url, timeout=timeout, verify=False, stream=True)
-        response.raise_for_status()
-        
-        download_duration = time.time() - download_start_time
-        print(f"[DEBUG] 下载完成! 耗时: {download_duration:.2f} 秒")
-        print(f"[DEBUG] 图片大小: {len(response.content)} 字节")
-        
-        pil_image = Image.open(io.BytesIO(response.content)).convert('RGB')
-        print(f"[DEBUG] 图片尺寸: {pil_image.size}")
-        
-        numpy_image = np.array(pil_image).astype(np.float32) / 255.0
-        tensor = torch.from_numpy(numpy_image)
-        
-        print(f"[SUCCESS] ✅ 图片转换成功! Tensor shape: {tensor.shape}")
-        return tensor
-        
-    except Exception as e:
-        print(f"[ERROR] ❌ 下载图片失败: {type(e).__name__}")
-        print(f"[ERROR] 错误详情: {e}")
-        return None
-        
-    finally:
-        try:
-            if response is not None:
-                response.close()
-        except Exception as e:
-            print(f"[WARN] 清理下载连接失败: {e}")
-
 
 def make_api_request(url: str, headers: dict, payload: dict, timeout: int = 120, max_retries: int = 3, backoff: int = 2):
-    """发送 API 请求（后台线程执行，主线程可随时响应中断）"""
+    """发送 API 请求"""
     import time
-    from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
     
     print(f"\n{'='*60}")
     print(f"[DEBUG] 开始 API 请求")
     print(f"[DEBUG] 目标URL: {url}")
     print(f"[DEBUG] 超时设置: {timeout}秒")
     print(f"[DEBUG] 最大重试: {max_retries}次")
-    print(f"[DEBUG] 请求头: {json.dumps({k: v[:20]+'...' if len(v)>20 else v for k, v in headers.items()}, ensure_ascii=False)}")
     print(f"[DEBUG] 请求体大小: {len(json.dumps(payload))} 字节")
-    print(f"[DEBUG] 请求参数预览: {json.dumps(payload, ensure_ascii=False)[:300]}...")
     print(f"{'='*60}\n")
-    
-    def _check_interrupted():
-        """检查 ComfyUI 中断信号"""
-        if COMFY_INTERRUPT_AVAILABLE and model_management.processing_interrupted():
-            error_msg = "用户在 ComfyUI 中中断了请求"
-            print(f"\n{'='*60}")
-            print(f"❌ {error_msg}")
-            print(f"{'='*60}\n")
-            raise RuntimeError(error_msg)
-    
-    def _do_post(session, url, headers, payload, timeout):
-        """在后台线程中执行实际的 HTTP POST 请求"""
-        return session.post(url, headers=headers, json=payload, timeout=timeout, verify=False)
     
     last_error = None
     response = None
@@ -177,7 +142,12 @@ def make_api_request(url: str, headers: dict, payload: dict, timeout: int = 120,
             request_start_time = time.time()
             
             # 检查中断信号(在重试前)
-            _check_interrupted()
+            if COMFY_INTERRUPT_AVAILABLE and model_management.processing_interrupted():
+                error_msg = "用户在 ComfyUI 中中断了请求"
+                print(f"\n{'='*60}")
+                print(f"❌ {error_msg}")
+                print(f"{'='*60}\n")
+                raise RuntimeError(error_msg)
             
             if response is not None:
                 response.close()
@@ -188,7 +158,12 @@ def make_api_request(url: str, headers: dict, payload: dict, timeout: int = 120,
                 print(f"[DEBUG] 重试等待: {wait_time} 秒...")
                 # 分段等待,每0.5秒检查一次中断
                 for i in range(int(wait_time * 2)):
-                    _check_interrupted()
+                    if COMFY_INTERRUPT_AVAILABLE and model_management.processing_interrupted():
+                        error_msg = "用户在 ComfyUI 中中断了请求"
+                        print(f"\n{'='*60}")
+                        print(f"❌ {error_msg}")
+                        print(f"{'='*60}\n")
+                        raise RuntimeError(error_msg)
                     time.sleep(0.5)
                 print(f"[DEBUG] 等待完成,继续重试")
             
@@ -196,25 +171,15 @@ def make_api_request(url: str, headers: dict, payload: dict, timeout: int = 120,
             session = get_session()
             
             print(f"[DEBUG] 正在发送 POST 请求...")
-            print(f"[DEBUG] 等待服务器响应 (最长 {timeout} 秒, 可随时中断)...")
+            print(f"[DEBUG] 等待服务器响应 (最长 {timeout} 秒)...")
             
-            # 将 HTTP 请求放入后台线程，主线程轮询中断信号
-            with ThreadPoolExecutor(max_workers=1) as req_executor:
-                future = req_executor.submit(_do_post, session, url, headers, payload, timeout)
-                
-                while True:
-                    # 每 0.5 秒检查一次中断信号
-                    _check_interrupted()
-                    try:
-                        response = future.result(timeout=0.5)
-                        break  # 请求完成
-                    except FutureTimeoutError:
-                        # future 尚未完成，继续等待并检查中断
-                        elapsed = time.time() - request_start_time
-                        # 每 10 秒打印一次等待状态
-                        if int(elapsed) % 10 == 0 and int(elapsed) > 0:
-                            print(f"[DEBUG] 已等待 {elapsed:.0f} 秒...")
-                        continue
+            response = session.post(
+                url,
+                headers=headers,
+                json=payload,
+                timeout=timeout,
+                verify=False
+            )
             
             request_duration = time.time() - request_start_time
             print(f"[DEBUG] 收到响应! 耗时: {request_duration:.2f} 秒")
@@ -237,10 +202,6 @@ def make_api_request(url: str, headers: dict, payload: dict, timeout: int = 120,
             last_error = exc
             request_duration = time.time() - request_start_time if 'request_start_time' in locals() else 0
             
-            # 如果是用户主动中断，直接抛出不重试
-            if "中断" in str(exc):
-                raise
-            
             print(f"\n[ERROR] ❌ 请求失败 (尝试 {attempt}/{max_retries})")
             print(f"[ERROR] 错误类型: {type(exc).__name__}")
             print(f"[ERROR] 错误详情: {exc}")
@@ -259,7 +220,10 @@ def make_api_request(url: str, headers: dict, payload: dict, timeout: int = 120,
                 print(f"[ERROR] 🕐 检测到超时错误!")
                 print(f"[ERROR] 当前超时设置: {timeout} 秒")
                 print(f"[ERROR] 实际等待时间: {request_duration:.2f} 秒")
-                print(f"[TIPS] 💡 建议: 增加'超时秒数'参数")
+                print(f"[TIPS] 💡 建议:")
+                print(f"[TIPS]    1. 增加'超时秒数'参数 (当前 {timeout}秒 → 建议 10-30秒)")
+                print(f"[TIPS]    2. 检查网络连接是否稳定")
+                print(f"[TIPS]    3. 确认 API 服务器是否响应正常")
             
             if hasattr(exc, "response") and exc.response is not None:
                 status_code = exc.response.status_code
@@ -284,105 +248,10 @@ def make_api_request(url: str, headers: dict, payload: dict, timeout: int = 120,
     raise RuntimeError("未知请求失败")
 
 
-def poll_task_status(task_id: str, api_key: str, query_base_url: str, max_retries: int = 60, delay: int = 5):
-    """轮询任务状态"""
-    # 如果用户没有输入路径,我们默认补充,如果是类似于直接提供的 endpoint prefix,也可以兼容
-    base = query_base_url.rstrip('/')
-    if not base.endswith('/v1/tasks') and 'task_0' not in base:
-        # 如果是老版本的 base_url 逻辑,则拼接。目前用户提供的例子是 https://task.artsmcp.com/task_XXX
-        status_url = f"{base}/{task_id}?language=zh"
-    else:
-        # 兜底处理
-        status_url = f"{base}/{task_id}?language=zh"
-    
-    headers = {
-        "User-Agent": "Apifox/1.0.0 (https://apifox.com)",
-        "Accept": "*/*",
-    }
-    # Some endpoints may need authorization even for query, but from example it doesn't clearly show Bearer token for query,
-    # Let's add it safely or check the example. Example GET has no Authorization header.
-    # We will include it just in case, or not. The user example GET lacks auth header, we will stick to the example mostly,
-    # but some APIs require it. We will add Authorization if user provided API key.
-    if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
-    
-    print(f"\n{'='*60}")
-    print(f"[DEBUG] 开始轮询任务状态")
-    print(f"[DEBUG] 任务ID: {task_id}")
-    print(f"[DEBUG] 查询URL: {status_url}")
-    print(f"[DEBUG] 最大轮询次数: {max_retries}")
-    print(f"[DEBUG] 轮询间隔: {delay}秒")
-    print(f"{'='*60}\n")
-    
-    for attempt in range(max_retries):
-        # 检查 ComfyUI 中断信号
-        if COMFY_INTERRUPT_AVAILABLE and model_management.processing_interrupted():
-            error_msg = "用户在 ComfyUI 中中断了任务"
-            print(f"\n{'='*60}")
-            print(f"❌ {error_msg}")
-            print(f"任务ID: {task_id}")
-            print(f"{'='*60}\n")
-            raise RuntimeError(error_msg)
-        
-        try:
-            print(f"[DEBUG] 第 {attempt + 1}/{max_retries} 次查询...")
-            query_start_time = time.time()
-            
-            session = get_session()
-            response = session.get(status_url, headers=headers, verify=False, timeout=30)
-            response.raise_for_status()
-            result = response.json()
-            
-            query_duration = time.time() - query_start_time
-            print(f"[DEBUG] 查询响应耗时: {query_duration:.2f} 秒")
-            
-            if "code" in result and result["code"] == 200:
-                data = result.get("data", {})
-                status = data.get("status", "")
-                
-                print(f"[INFO] 任务状态: {status} ({attempt + 1}/{max_retries})")
-                
-                if status == "completed":
-                    print(f"[SUCCESS] ✅ 任务完成!")
-                    print(f"[DEBUG] 完整响应: {json.dumps(result, ensure_ascii=False)[:500]}...")
-                    return data
-                elif status == "failed":
-                    error_msg = data.get("error", {}).get("message", "未知错误")
-                    print(f"[ERROR] ❌ 任务失败!")
-                    print(f"[ERROR] 失败原因: {error_msg}")
-                    print(f"[DEBUG] 完整响应: {json.dumps(result, ensure_ascii=False)[:500]}...")
-                    return None
-                else:
-                    print(f"[DEBUG] 任务进行中,{delay}秒后重试...")
-            else:
-                print(f"[WARN] 异常响应码: {result.get('code', 'unknown')}")
-                print(f"[DEBUG] 响应内容: {json.dumps(result, ensure_ascii=False)[:300]}...")
-                
-        except Exception as e:
-            print(f"[ERROR] 查询状态失败 ({attempt + 1}/{max_retries}): {e}")
-        
-        if attempt < max_retries - 1:
-            # 分段等待，每0.5秒检查一次中断信号
-            for _ in range(int(delay * 2)):
-                if COMFY_INTERRUPT_AVAILABLE and model_management.processing_interrupted():
-                    error_msg = "用户在 ComfyUI 中中断了任务"
-                    print(f"\n{'='*60}")
-                    print(f"❌ {error_msg}")
-                    print(f"任务ID: {task_id}")
-                    print(f"{'='*60}\n")
-                    raise RuntimeError(error_msg)
-                time.sleep(0.5)
-    
-    print(f"\n{'='*60}")
-    print(f"[WARN] ⚠️ 达到最大轮询次数 ({max_retries})")
-    print(f"[WARN] 任务ID: {task_id}")
-    print(f"[TIPS] 💡 建议增加'最大轮询次数'参数")
-    print(f"{'='*60}\n")
-    return None
-
 
 class Gemini31ImageNode:
-    """Gemini 3.1 图片生成节点 - 同步调用 Gemini generateContent API"""
+    """Gemini 3.1 图片生成节点 - 支持异步轮询创建"""
+    DISPLAY_NAME = "artsmcp-gemini-31"
     
     def __init__(self):
         self.verbose = False
@@ -400,9 +269,9 @@ class Gemini31ImageNode:
                     "multiline": False,
                     "default": CONFIG.get(CONFIG_SECTION, "api_key", fallback="")
                 }),
-                "API地址": ("STRING", {
+                "生成API地址": ("STRING", {
                     "multiline": False,
-                    "default": CONFIG.get(CONFIG_SECTION, "api_url", fallback="https://api.artsmcp.com")
+                    "default": CONFIG.get(CONFIG_SECTION, "api_url", fallback="https://ai.artsapi.com/")
                 }),
                 "模型": (list(MODEL_MAP.keys()), {
                     "default": list(MODEL_MAP.keys())[0]
@@ -414,7 +283,7 @@ class Gemini31ImageNode:
                     "default": "4K"
                 }),
                 "超时秒数": ("INT", {
-                    "default": 300,
+                    "default": 120,
                     "min": 10,
                     "max": 600,
                     "step": 10
@@ -454,7 +323,7 @@ class Gemini31ImageNode:
         }
     
     RETURN_TYPES = ("IMAGE",)
-    RETURN_NAMES = ("图片输出",)
+    RETURN_NAMES = ("图片",)
     FUNCTION = "generate_image"
     CATEGORY = CATEGORY
     OUTPUT_NODE = False  # 标明这不是输出节点
@@ -465,12 +334,215 @@ class Gemini31ImageNode:
         import time
         return time.time()
     
-    def generate_image(self, 提示词, API密钥, API地址, 模型, 宽高比,
-                       分辨率, 超时秒数, 最大重试次数, 并发请求数, 启用分行提示词,
+    def _prepare_prompts(self, prompt: str, enable_multiline: bool, concurrent_requests: int):
+        """准备提示词列表"""
+        prompts = []
+        if enable_multiline:
+            prompts = [line.strip() for line in prompt.split('\n') if line.strip()]
+            print("\n" + "="*60)
+            print("[Gemini-3.1] 启用分行提示词模式")
+            print(f"  - 拆分后提示词数量: {len(prompts)}")
+            print(f"  - 每行并发请求数: {concurrent_requests}")
+            print(f"  - 总任务数: {len(prompts)} 行 × {concurrent_requests} 并发 = {len(prompts) * concurrent_requests} 张图")
+            for idx, p in enumerate(prompts, 1):
+                print(f"  - 提示词{idx}: {p[:50]}...")
+            print("="*60 + "\n")
+        else:
+            prompts = [prompt]
+            print("\n" + "="*60)
+            print("[Gemini-3.1] 完整提示词模式")
+            print(f"  - 提示词: {prompt[:50]}...")
+            print(f"  - 并发请求数: {concurrent_requests}")
+            print(f"  - 总任务数: {concurrent_requests} 张图")
+            print("="*60 + "\n")
+        return prompts
+    
+    def _build_request_tasks(self, prompts, image_parts, aspect_ratio, image_size, concurrent_requests):
+        """构建请求任务列表"""
+        request_tasks = []
+        for prompt_idx, current_prompt in enumerate(prompts, 1):
+            # 构建 contents(parts)
+            parts = [{"text": current_prompt}]
+            parts.extend(image_parts)
+            
+            payload = {
+                "contents": [{
+                    "parts": parts
+                }],
+                "generationConfig": {
+                    "imageConfig": {
+                        "aspectRatio": aspect_ratio,
+                        "imageSize": image_size
+                    }
+                }
+            }
+            
+            # 每个提示词发送 concurrent_requests 次
+            for i in range(concurrent_requests):
+                request_tasks.append({
+                    "task_id": (prompt_idx - 1) * concurrent_requests + i + 1,
+                    "prompt": current_prompt,
+                    "payload": payload
+                })
+            
+            self.log(f"[DEBUG] 任务 {prompt_idx} - 提示词: {current_prompt[:50]}...", "DEBUG")
+        
+        return request_tasks
+    
+    def _send_requests(self, request_tasks, api_url, headers, timeout, max_retries):
+        """并发发送所有请求"""
+        print(f"\n{'='*60}")
+        print(f"[INFO] 开始并发发送请求...")
+        print(f"[INFO] 提示词数量: {len(set([t['prompt'] for t in request_tasks]))}")
+        print(f"[INFO] 总任务数: {len(request_tasks)}")
+        print(f"{'='*60}\n")
+        
+        def send_single_request(task):
+            task_id = task["task_id"]
+            task_prompt = task["prompt"]
+            task_payload = task["payload"]
+            
+            print(f"\n[INFO] ▶ 任务 {task_id} 开始请求: {task_prompt[:30]}...")
+            
+            try:
+                result = make_api_request(api_url, headers, task_payload, timeout, max_retries, 2)
+                print(f"[SUCCESS] ✅ 任务 {task_id} 请求成功")
+                return {
+                    "task_id": task_id,
+                    "prompt": task_prompt,
+                    "result": result,
+                    "success": True
+                }
+            except Exception as e:
+                print(f"[ERROR] ❌ 任务 {task_id} 请求失败: {e}")
+                return {
+                    "task_id": task_id,
+                    "prompt": task_prompt,
+                    "error": str(e),
+                    "success": False
+                }
+        
+        all_results = []
+        max_workers = min(len(request_tasks), 10)
+        print(f"\n[INFO] 使用线程池并发执行，最大并发数: {max_workers}")
+        
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            future_to_task = {executor.submit(send_single_request, task): task for task in request_tasks}
+            
+            for future in as_completed(future_to_task):
+                if COMFY_INTERRUPT_AVAILABLE and model_management.processing_interrupted():
+                    print(f"\n[INFO] 用户中断，正在取消剩余请求...")
+                    for f in future_to_task:
+                        f.cancel()
+                    raise RuntimeError("用户在 ComfyUI 中中断了操作")
+                task_result = future.result()
+                all_results.append(task_result)
+        
+        print(f"\n{'='*60}")
+        print(f"[INFO] 所有请求已完成！")
+        print(f"[INFO] 成功: {sum(1 for r in all_results if r['success'])} 个")
+        print(f"[INFO] 失败: {sum(1 for r in all_results if not r['success'])} 个")
+        print(f"{'='*60}\n")
+        
+        all_results.sort(key=lambda x: x["task_id"])
+        return all_results
+    
+    def _parse_results(self, all_results):
+        """解析所有API响应,收集所有图片"""
+        print(f"\n{'='*60}")
+        print(f"[INFO] 开始统一解析响应并收集图片...")
+        print(f"{'='*60}\n")
+        
+        all_image_tensors = []
+        
+        for task_result in all_results:
+            if not task_result["success"]:
+                print(f"[WARN] ⚠ 跳过失败的任务 {task_result['task_id']}: {task_result.get('error', 'Unknown')}")
+                continue
+            
+            result = task_result["result"]
+            task_id = task_result["task_id"]
+            task_prompt = task_result["prompt"]
+            
+            self.log(f"\n[INFO] 解析任务 {task_id} 的响应 - 提示词: {task_prompt[:30]}...", "DEBUG")
+            self.log(f"[DEBUG] 响应包含的键: {list(result.keys())}", "DEBUG")
+            
+            # 解析响应中的图片
+            if "candidates" not in result or not result["candidates"]:
+                print(f"[WARN] ⚠ 任务 {task_id} 响应中未找到 candidates")
+                continue
+            
+            candidate = result["candidates"][0]
+            content = candidate.get("content", {})
+            parts = content.get("parts", [])
+            
+            print(f"[INFO] 任务 {task_id} 收到 {len(parts)} 个 parts")
+            task_image_count_before = len(all_image_tensors)
+            
+            # 查找包含 inlineData 的 parts
+            for i, part in enumerate(parts):
+                # 检查中断
+                if COMFY_INTERRUPT_AVAILABLE and model_management.processing_interrupted():
+                    error_msg = "用户在 ComfyUI 中中断了请求"
+                    print(f"\n{'='*60}")
+                    print(f"❌ {error_msg}")
+                    print(f"{'='*60}\n")
+                    raise RuntimeError(error_msg)
+                
+                if "inlineData" in part:
+                    inline_data = part["inlineData"]
+                    mime_type = inline_data.get("mimeType", "unknown")
+                    base64_data = inline_data.get("data", "")
+                    
+                    print(f"[INFO] 发现图片数据 (part {i}), MIME 类型: {mime_type}")
+                    
+                    if base64_data:
+                        tensor = base64_to_tensor(base64_data)
+                        if tensor is not None:
+                            all_image_tensors.append(tensor)
+                            print(f"[INFO] ✅ 任务 {task_id} 成功解析 1 张图片")
+                elif "text" in part:
+                    print(f"[DEBUG] Part {i} 包含文本: {part['text'][:100]}...")
+            
+            # 记录该任务解析到的图片数量
+            task_image_count_after = len(all_image_tensors)
+            task_image_count = task_image_count_after - task_image_count_before
+            print(f"[INFO] 任务 {task_id} 总共解析到 {task_image_count} 张图片")
+        
+        if not all_image_tensors:
+            raise RuntimeError(f"所有任务已完成,但未找到任何图片数据")
+        
+        print(f"[INFO] ✅ 所有任务成功解析 {len(all_image_tensors)} 张图片")
+        return all_image_tensors
+    
+    def log(self, message, level="INFO"):
+        """统一日志输出 (支持分级)"""
+        if level == "DEBUG" and not self.verbose:
+            return  # DEBUG 日志只在 verbose 模式下打印
+        print(message)
+    
+    def generate_image(self, 提示词, API密钥, 生成API地址, 模型, 宽高比,
+                       分辨率, 超时秒数, 最大重试次数, 并发请求数,
+                       启用分行提示词,
                        参考图片1=None, 参考图片2=None, 参考图片3=None, 参考图片4=None,
                        参考图片5=None, 参考图片6=None, 参考图片7=None, 参考图片8=None,
                        参考图片9=None, 参考图片10=None, 参考图片11=None, 参考图片12=None,
                        参考图片13=None, 参考图片14=None):
+        # 设置 verbose 标志
+        self.verbose = False
+        
+        # 重命名变量以便内部使用
+        prompt = 提示词
+        api_key = API密钥
+        base_url = 生成API地址
+        model = 模型
+        aspect_ratio = 宽高比
+        image_size = 分辨率
+        timeout = 超时秒数
+        max_retries = 最大重试次数
+        concurrent_requests = 并发请求数
+        enable_multiline = 启用分行提示词
+        
         # 保存配置
         config_writer = configparser.ConfigParser()
         if CONFIG_PATH.exists():
@@ -479,48 +551,31 @@ class Gemini31ImageNode:
         if not config_writer.has_section(CONFIG_SECTION):
             config_writer.add_section(CONFIG_SECTION)
         
-        if API密钥.strip():
-            config_writer.set(CONFIG_SECTION, "api_key", API密钥.strip())
-        if API地址.strip():
-            config_writer.set(CONFIG_SECTION, "api_url", API地址.strip())
+        if api_key.strip():
+            config_writer.set(CONFIG_SECTION, "api_key", api_key.strip())
+        if base_url.strip():
+            config_writer.set(CONFIG_SECTION, "api_url", base_url.strip())
             
         with CONFIG_PATH.open("w", encoding="utf-8") as fp:
             config_writer.write(fp)
             
-        # 准备提示词列表（分行提示词模式）
-        if 启用分行提示词:
-            prompts = [line.strip() for line in 提示词.split('\n') if line.strip()]
-            print("\n" + "="*60)
-            print("[Gemini-3.1] 启用分行提示词模式")
-            print(f"  - 拆分后提示词数量: {len(prompts)}")
-            print(f"  - 每行并发请求数: {并发请求数}")
-            print(f"  - 总任务数: {len(prompts)} 行 × {并发请求数} 并发 = {len(prompts) * 并发请求数} 张图")
-            for idx, p in enumerate(prompts, 1):
-                print(f"  - 提示词{idx}: {p[:50]}...")
-            print("="*60 + "\n")
-        else:
-            prompts = [提示词]
-            print("\n" + "="*60)
-            print("[Gemini-3.1] 完整提示词模式")
-            print(f"  - 提示词: {提示词[:50]}...")
-            print(f"  - 并发请求数: {并发请求数}")
-            print(f"  - 总任务数: {并发请求数} 张图")
-            print("="*60 + "\n")
+        # 准备 API URL，自动补全 v1beta 路径
+        base_url = base_url.rstrip('/')
+        model_name = MODEL_MAP[model]
         
-        # 构建 Gemini generateContent API URL
-        # 格式: {base_url}/v1beta/models/{model}:generateContent?key={api_key}
-        base_url = API地址.rstrip('/')
-        model_name = MODEL_MAP[模型]
-        api_url = f"{base_url}/v1beta/models/{model_name}:generateContent?key={API密钥}"
+        # 检查是否已经包含 v1beta 路径
+        if "/v1beta" not in base_url:
+            base_url = f"{base_url}/v1beta"
+            
+        api_url = f"{base_url}/models/{model_name}:generateContent"
             
         headers = {
             "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key}",
+            "User-Agent": "Apifox/1.0.0 (https://apifox.com)"
         }
         
-        # 构建 Gemini 请求体中的 parts
-        parts = []
-        
-        # 处理参考图片 (支持多图) - 作为 inlineData parts
+        # 处理参考图片 (支持多图) - 这些图片会被所有提示词共享
         ref_images = [
             参考图片1, 参考图片2, 参考图片3, 参考图片4,
             参考图片5, 参考图片6, 参考图片7, 参考图片8,
@@ -529,148 +584,59 @@ class Gemini31ImageNode:
         ]
         
         valid_refs = [img for img in ref_images if img is not None]
+        image_parts = []
         
         if valid_refs:
             for img in valid_refs:
-                b64_data = tensor_to_base64(img)
-                parts.append({
+                # 将 tensor 转换为 base64(去除 data:image/jpeg;base64, 前缀)
+                b64_with_prefix = tensor_to_base64(img)
+                b64_data = b64_with_prefix.split(",", 1)[1]  # 去掉前缀
+                image_parts.append({
                     "inlineData": {
                         "mimeType": "image/jpeg",
                         "data": b64_data
                     }
                 })
-            print(f"[INFO] 接收到 {len(valid_refs)} 张有效参考图，已全部转换为 inlineData 格式。")
+            print(f"[INFO] 接收到 {len(valid_refs)} 张有效参考图，已添加到 parts。")
         else:
             print("[INFO] 本次生成没有传入参考图 (文生图模式)。")
         
-        # 保存参考图片 parts，供后续每个提示词请求复用
-        ref_image_parts = list(parts)
-        
         try:
-            def _single_request(current_prompt):
-                """执行单次 Gemini generateContent 请求并返回图片 tensor 列表"""
-                # 为每次请求构建独立的 parts（基于共享的参考图片 parts）
-                request_parts = list(ref_image_parts)
-                request_parts.append({"text": current_prompt})
-                
-                payload = {
-                    "contents": [
-                        {
-                            "parts": request_parts
-                        }
-                    ],
-                    "generationConfig": {
-                        "imageConfig": {
-                            "aspectRatio": IMAGE_SIZE_MAP[宽高比],
-                            "imageSize": RESOLUTION_MAP[分辨率]
-                        }
-                    }
-                }
-                
-                result = make_api_request(api_url, headers, payload, timeout=超时秒数, max_retries=最大重试次数)
-                
-                # 解析 Gemini 响应，提取 inlineData 中的 base64 图片
-                tensors = []
-                candidates = result.get("candidates", [])
-                if not candidates:
-                    raise RuntimeError(f"API 响应中没有 candidates: {json.dumps(result, ensure_ascii=False)[:500]}")
-                
-                for candidate in candidates:
-                    content = candidate.get("content", {})
-                    resp_parts = content.get("parts", [])
-                    for part in resp_parts:
-                        # 跳过 thought 文本
-                        if part.get("thought"):
-                            thought_text = part.get("text", "")
-                            if thought_text:
-                                print(f"[INFO] 模型思考: {thought_text[:200]}...")
-                            continue
-                        
-                        # 提取 inlineData 中的图片
-                        inline_data = part.get("inlineData")
-                        if inline_data and "data" in inline_data:
-                            mime_type = inline_data.get("mimeType", "image/png")
-                            b64_data = inline_data["data"]
-                            print(f"[DEBUG] 收到内嵌图片, mimeType: {mime_type}, base64长度: {len(b64_data)}")
-                            
-                            # 解码 base64 -> PIL Image -> tensor
-                            img_bytes = base64.b64decode(b64_data)
-                            pil_image = Image.open(io.BytesIO(img_bytes)).convert('RGB')
-                            print(f"[DEBUG] 图片尺寸: {pil_image.size}")
-                            
-                            numpy_image = np.array(pil_image).astype(np.float32) / 255.0
-                            tensor = torch.from_numpy(numpy_image)
-                            tensors.append(tensor)
-                            print(f"[SUCCESS] 图片转换成功! Tensor shape: {tensor.shape}")
-                        
-                        # 非 thought 的普通文本
-                        elif "text" in part:
-                            text_content = part.get("text", "")
-                            if text_content:
-                                print(f"[INFO] 模型文本输出: {text_content[:300]}...")
-                
-                # 打印 usage 信息
-                usage = result.get("usageMetadata", {})
-                if usage:
-                    print(f"[INFO] Token 使用: prompt={usage.get('promptTokenCount', '?')}, "
-                          f"candidates={usage.get('candidatesTokenCount', '?')}, "
-                          f"total={usage.get('totalTokenCount', '?')}, "
-                          f"thoughts={usage.get('thoughtsTokenCount', '?')}")
-                
-                return tensors
+            # 步骤1: 准备提示词
+            prompts = self._prepare_prompts(prompt, enable_multiline, concurrent_requests)
             
-            # 执行请求 (所有提示词 × 并发数 全部并发发送)
-            output_tensors = []
+            # 步骤2: 构建请求任务
+            request_tasks = self._build_request_tasks(
+                prompts, image_parts, IMAGE_SIZE_MAP[aspect_ratio], RESOLUTION_MAP[image_size], concurrent_requests
+            )
             
-            # 构建所有任务: 每个提示词 × 并发请求数
-            all_tasks = []
-            for prompt_idx, current_prompt in enumerate(prompts, 1):
-                for req_idx in range(并发请求数):
-                    all_tasks.append((prompt_idx, req_idx + 1, current_prompt))
+            # 步骤3: 并发发送请求
+            all_results = self._send_requests(request_tasks, api_url, headers, timeout, max_retries)
             
-            total_tasks = len(all_tasks)
-            print(f"[INFO] 共 {total_tasks} 个请求任务，全部并发发送...")
-            
-            if total_tasks == 1:
-                # 只有一个任务，直接执行
-                tensors = _single_request(all_tasks[0][2])
-                output_tensors.extend(tensors)
-            else:
-                # 多个任务，全部并发
-                max_workers = min(total_tasks, 10)
-                with ThreadPoolExecutor(max_workers=max_workers) as executor:
-                    future_to_info = {}
-                    for prompt_idx, req_idx, current_prompt in all_tasks:
-                        future = executor.submit(_single_request, current_prompt)
-                        future_to_info[future] = (prompt_idx, req_idx, current_prompt)
-                    
-                    for future in as_completed(future_to_info):
-                        p_idx, r_idx, p_text = future_to_info[future]
-                        try:
-                            tensors = future.result()
-                            output_tensors.extend(tensors)
-                            print(f"[SUCCESS] ✅ 提示词{p_idx}-请求{r_idx} 完成")
-                        except Exception as e:
-                            print(f"[ERROR] ❌ 提示词{p_idx}-请求{r_idx} 失败: {e}")
-                    
-            if not output_tensors:
-                raise RuntimeError("未从 API 响应中获取到任何图片")
+            # 步骤4: 解析响应收集图片
+            image_tensors = self._parse_results(all_results)
+            print(f"[DEBUG] 解析完成后收集到的图片总数: {len(image_tensors)}")
                 
-            # 合并并返回 - 尺寸统一
-            tensor_shapes = [(t.shape[0], t.shape[1]) for t in output_tensors]
+            # 步骤5: 尺寸统一
+            tensor_shapes = [(t.shape[0], t.shape[1]) for t in image_tensors]
+            print(f"[DEBUG] 各图片尺寸: {tensor_shapes}")
             if len(set(tensor_shapes)) > 1:
                 min_h = min([s[0] for s in tensor_shapes])
                 min_w = min([s[1] for s in tensor_shapes])
+                print(f"[DEBUG] 统一裁剪到尺寸: {min_h}x{min_w}")
                 normalized = []
-                for t in output_tensors:
+                for t in image_tensors:
                     h, w, c = t.shape
                     start_h = (h - min_h) // 2
                     start_w = (w - min_w) // 2
                     normalized.append(t[start_h:start_h+min_h, start_w:start_w+min_w, :])
-                output_tensors = normalized
+                image_tensors = normalized
+            print(f"[DEBUG] 尺寸统一后图片总数: {len(image_tensors)}")
                 
-            batch_tensor = torch.stack(output_tensors, dim=0).contiguous()
-            print(f"[SUCCESS] 成功生成 {len(output_tensors)} 张图片!")
+            # 将所有图片合并为一个批次 tensor [N, H, W, C]
+            batch_tensor = torch.stack(image_tensors, dim=0)
+            
+            print(f"[INFO] ✅ 节点执行完毕，返回{len(image_tensors)}张图片作为一个批次")
             return (batch_tensor,)
             
         except Exception as e:
@@ -681,9 +647,13 @@ class Gemini31ImageNode:
 
 # 供 __init__.py 导出使用
 NODE_CLASS_MAPPINGS = {
-    "Gemini31ImageNode": Gemini31ImageNode
+    "Gemini31ImageNode": Gemini31ImageNode,
+    "artsmcp-gemini-3.1": Gemini31ImageNode,
+    "Gemini31Node": Gemini31ImageNode,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
-    "Gemini31ImageNode": "artsmcp-gemini-3.1"
+    "Gemini31ImageNode": "artsmcp-gemini-3.1",
+    "artsmcp-gemini-3.1": "artsmcp-gemini-3.1",
+    "Gemini31Node": "artsmcp-gemini-3.1",
 }

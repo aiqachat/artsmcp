@@ -7,59 +7,78 @@ ComfyUI API Plugin
 - Doubao Seedream: AI 图像生成
 """
 
-# 导入 Doubao Seedance 节点（视频生成）
-from .doubao_seedance_node import (
-    NODE_CLASS_MAPPINGS as NODE_CLASS_MAPPINGS_SEEDANCE, 
-    NODE_DISPLAY_NAME_MAPPINGS as NODE_DISPLAY_NAME_MAPPINGS_SEEDANCE
-)
+from __future__ import annotations
 
-# 导入 Doubao Seedream 节点（图像生成）
-from .doubao_seedream_node import (
-    NODE_CLASS_MAPPINGS as NODE_CLASS_MAPPINGS_SEEDREAM, 
-    NODE_DISPLAY_NAME_MAPPINGS as NODE_DISPLAY_NAME_MAPPINGS_SEEDREAM
-)
+import importlib.util
+import inspect
+from pathlib import Path
 
-# 导入 Nano Banana 图片生成节点
-from .nano_banana_node import (
-    NODE_CLASS_MAPPINGS as NODE_CLASS_MAPPINGS_NANO_BANANA,
-    NODE_DISPLAY_NAME_MAPPINGS as NODE_DISPLAY_NAME_MAPPINGS_NANO_BANANA
-)
+current_dir = Path(__file__).parent
 
-# 导入 Gemini Banana 图片生成节点
-from .gemini_image_node import (
-    NODE_CLASS_MAPPINGS as NODE_CLASS_MAPPINGS_GEMINI_BANANA,
-    NODE_DISPLAY_NAME_MAPPINGS as NODE_DISPLAY_NAME_MAPPINGS_GEMINI_BANANA
-)
+NODE_CLASS_MAPPINGS = {}
+NODE_DISPLAY_NAME_MAPPINGS = {}
 
-# 导入banana视频生成Pro节点
-# from .video_generation_pro_node import (
-#     NODE_CLASS_MAPPINGS as NODE_CLASS_MAPPINGS_VIDEO_PRO,
-#     NODE_DISPLAY_NAME_MAPPINGS as NODE_DISPLAY_NAME_MAPPINGS_VIDEO_PRO
-# )
 
-# 导入 Gemini 3.1 图片生成节点
-from .gemini_3_1_image_node import (
-    NODE_CLASS_MAPPINGS as NODE_CLASS_MAPPINGS_GEMINI_3_1,
-    NODE_DISPLAY_NAME_MAPPINGS as NODE_DISPLAY_NAME_MAPPINGS_GEMINI_3_1
-)
+def _discover_nodes(module):
+    """从模块中发现可注册的 ComfyUI 节点类"""
+    node_mappings = getattr(module, "NODE_CLASS_MAPPINGS", None)
+    display_mappings = getattr(module, "NODE_DISPLAY_NAME_MAPPINGS", None)
 
-# 合并所有节点映射
-NODE_CLASS_MAPPINGS = {
-    **NODE_CLASS_MAPPINGS_SEEDANCE,
-    **NODE_CLASS_MAPPINGS_SEEDREAM,
-    **NODE_CLASS_MAPPINGS_NANO_BANANA,
-    **NODE_CLASS_MAPPINGS_GEMINI_BANANA,
-    **NODE_CLASS_MAPPINGS_GEMINI_3_1,
-    # **NODE_CLASS_MAPPINGS_VIDEO_PRO
-}
+    if not node_mappings:
+        # 自动扫描带 RETURN_TYPES 的类
+        node_mappings = {}
+        for name, cls in inspect.getmembers(module, inspect.isclass):
+            if cls.__module__ != module.__name__:
+                continue
+            if not hasattr(cls, "RETURN_TYPES"):
+                continue
+            node_mappings[name] = cls
 
-NODE_DISPLAY_NAME_MAPPINGS = {
-    **NODE_DISPLAY_NAME_MAPPINGS_SEEDANCE,
-    **NODE_DISPLAY_NAME_MAPPINGS_SEEDREAM,
-    **NODE_DISPLAY_NAME_MAPPINGS_NANO_BANANA,
-    **NODE_DISPLAY_NAME_MAPPINGS_GEMINI_BANANA,
-    **NODE_DISPLAY_NAME_MAPPINGS_GEMINI_3_1,
-    # **NODE_DISPLAY_NAME_MAPPINGS_VIDEO_PRO
-}
+    if not node_mappings:
+        return None, None
 
-__all__ = ['NODE_CLASS_MAPPINGS', 'NODE_DISPLAY_NAME_MAPPINGS']
+    if not display_mappings:
+        display_mappings = {}
+
+    for node_name, node_cls in node_mappings.items():
+        display_mappings.setdefault(node_name, getattr(node_cls, "DISPLAY_NAME", node_name))
+
+    return node_mappings, display_mappings
+
+
+# 排除的节点文件（已禁用）
+_SKIP_FILES = {"video_generation_pro_node.py", "gemini_3_1_image_node.py"}
+
+# 动态加载所有 *_node.py 文件（参考 ComfyUI_CY_Nodes 模式）
+for py_file in current_dir.glob("*_node.py"):
+    if py_file.name in _SKIP_FILES:
+        continue
+
+    try:
+        module_name = py_file.stem
+        spec = importlib.util.spec_from_file_location(module_name, py_file)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        node_map, display_map = _discover_nodes(module)
+        if not node_map:
+            print(f"[WARN] 未在 {py_file.name} 中找到可注册的节点类")
+            continue
+
+        NODE_CLASS_MAPPINGS.update(node_map)
+        NODE_DISPLAY_NAME_MAPPINGS.update(display_map)
+        print(f"[OK] 成功加载节点文件: {py_file.name} ({list(node_map.keys())})")
+    except Exception as exc:
+        print(f"[ERR] 加载节点文件失败 {py_file.name}: {exc}")
+        import traceback
+        traceback.print_exc()
+
+if NODE_CLASS_MAPPINGS:
+    print(f"[INFO] comfyui_api 总共加载了 {len(NODE_CLASS_MAPPINGS)} 个自定义节点:")
+    for node_name in NODE_CLASS_MAPPINGS:
+        display_name = NODE_DISPLAY_NAME_MAPPINGS.get(node_name, node_name)
+        print(f"   - {display_name} ({node_name})")
+else:
+    print("[WARN] comfyui_api 未找到任何有效的节点")
+
+__all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS"]

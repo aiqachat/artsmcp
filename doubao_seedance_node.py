@@ -136,6 +136,7 @@ class DoubaoSeedanceNode:
     ComfyUI节点：使用Doubao Seedance API进行视频生成
     支持文生视频、图生视频（单图或多图）
     """
+    DISPLAY_NAME = "artsmcp-seedance"
     
     def __init__(self):
         self.verbose = False  # 默认关闭详细日志
@@ -1474,10 +1475,14 @@ class DoubaoSeedanceNode:
 
 # ComfyUI节点映射
 NODE_CLASS_MAPPINGS = {
-    "DoubaoSeedanceNode": DoubaoSeedanceNode
+    "DoubaoSeedanceNode": DoubaoSeedanceNode,
+    "artsmcp-seedance": DoubaoSeedanceNode,
+    "SeedanceNode": DoubaoSeedanceNode,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
-    "DoubaoSeedanceNode": "artsmcp-seedance"
+    "DoubaoSeedanceNode": "artsmcp-seedance",
+    "artsmcp-seedance": "artsmcp-seedance",
+    "SeedanceNode": "artsmcp-seedance",
 }
 
