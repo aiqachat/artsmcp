@@ -3,6 +3,7 @@ ComfyUI API Plugin
 支持使用多种 AI API 进行图像和视频生成
 - Nano Banana: Google Nano Banana 图像生成
 - Gemini Banana: Google Gemini 3 Pro 图像生成
+- Gemini 3.1 Image: Google Gemini 3.1 图像生成
 - Doubao Seedance: AI 视频生成
 - Doubao Seedream: AI 图像生成
 """
@@ -47,7 +48,7 @@ def _discover_nodes(module):
 
 
 # 排除的节点文件（已禁用）
-_SKIP_FILES = {"video_generation_pro_node.py", "gemini_3_1_image_node.py"}
+_SKIP_FILES = {"video_generation_pro_node.py"}
 
 # 动态加载所有 *_node.py 文件（参考 ComfyUI_CY_Nodes 模式）
 for py_file in current_dir.glob("*_node.py"):
