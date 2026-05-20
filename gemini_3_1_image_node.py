@@ -59,6 +59,7 @@ IMAGE_SIZE_MAP = {
 # 模型映射
 MODEL_MAP = {
     "gemini-3.1-flash-image-preview": "gemini-3.1-flash-image-preview",
+    "gemini-3-pro-image-preview": "gemini-3-pro-image-preview",
 }
 
 RESOLUTION_MAP = {

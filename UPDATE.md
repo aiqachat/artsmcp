@@ -1,5 +1,100 @@
  更新日志
 
+## v3.0.0 (2026-05-20)
+
+### 🚀 项目精简与专注化重构
+
+#### ✨ 核心变更
+
+**1. 移除视频生成节点**
+
+Doubao Seedance 视频生成节点已从项目中移除，后续计划将视频生成独立为单独的项目。
+
+**变更内容**：
+- ✅ **移除** `doubao_seedance_node.py`
+- ✅ **保留** 图片生成相关节点
+- ✅ **简化** 项目架构，专注于图片生成
+
+**影响范围**：
+- ✅ 视频生成功能将在独立项目中提供
+- ✅ 所有图片生成功能保持不变
+
+---
+
+**2. 移除 Nano Banana 节点**
+
+Nano Banana 图片生成节点已从项目中移除。
+
+**变更内容**：
+- ✅ **移除** `nano_banana_node.py`
+- ✅ **保留** Gemini Banana、Gemini 3.1 Image、Doubao Seedream
+- ✅ **精简** 节点选择，避免功能重叠
+
+**影响范围**：
+- ✅ Gemini 3.1 Image 提供更完善的功能替代
+- ✅ 所有其他图片生成功能保持不变
+
+---
+
+**3. Gemini 3.1 Image 新增模型支持**
+
+Gemini 3.1 Image 节点新增对 `gemini-3-pro-image-preview` 模型的支持。
+
+**变更内容**：
+- ✅ **新增** `gemini-3-pro-image-preview` 模型选项
+- ✅ **保留** `gemini-3.1-flash-image-preview` 原有模型
+- ✅ **更新** 模型下拉菜单，现在支持两个模型
+
+**技术实现**：
+```python
+# 模型映射更新
+MODEL_MAP = {
+    "gemini-3.1-flash-image-preview": "gemini-3.1-flash-image-preview",
+    "gemini-3-pro-image-preview": "gemini-3-pro-image-preview",
+}
+```
+
+**使用示例**：
+```
+Gemini 3.1 Image
+  ├─ 提示词: "请为黑客帝国设计一张高品质的3D海报"
+  ├─ 模型: gemini-3-pro-image-preview
+  ├─ 宽高比: 16:9
+  ├─ 分辨率: 4K
+  └─ 图片 ──→ SaveImage
+```
+
+---
+
+#### 📝 文档更新
+
+**README.md**：
+- ✅ **更新** 项目描述，专注于图片生成
+- ✅ **移除** Nano Banana 和 Doubao Seedance 相关内容
+- ✅ **更新** Gemini 3.1 Image 模型列表，新增 `gemini-3-pro-image-preview`
+- ✅ **新增** Doubao Seedream 完整使用说明章节
+
+**UPDATE.md**：
+- ✅ **新增** v3.0.0 版本更新日志
+- ✅ **记录** 节点移除变更
+- ✅ **记录** 新模型支持
+
+---
+
+#### ✅ 项目现状
+
+**当前保留的节点**：
+1. **Gemini Banana**：Google Gemini 3 Pro 图像生成
+2. **Gemini 3.1 Image**：Google Gemini 3.1 图像生成（新增 `gemini-3-pro-image-preview` 模型）
+3. **Doubao Seedream**：AI 图像生成（文生图、图生图、图生组图、多图融合）
+
+**功能特性**：
+- ✅ 所有图片生成功能完全保留
+- ✅ 并发批量生成、分行提示词等功能正常
+- ✅ 模型选择更加精简明确
+
+---
+
 ## v2.11.0 (2026-05-19)
 
 ### 🚀 统一 API 认证与批量生成优化
