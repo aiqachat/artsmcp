@@ -4,6 +4,7 @@ import io
 import json
 import time
 import threading
+import re
 from pathlib import Path
 from typing import List, Optional
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -503,7 +504,22 @@ class Gemini31ImageNode:
                             all_image_tensors.append(tensor)
                             print(f"[INFO] ✅ 任务 {task_id} 成功解析 1 张图片")
                 elif "text" in part:
-                    print(f"[DEBUG] Part {i} 包含文本: {part['text'][:100]}...")
+                    text = part["text"]
+                    print(f"[DEBUG] Part {i} 包含文本: {text[:100]}...")
+                    
+                    # 解析markdown格式的base64图片 ![image](base64数据)
+                    markdown_img_pattern = r'!\[.*?\]\((data:image/.*?;base64,.*?)\)'
+                    matches = re.findall(markdown_img_pattern, text)
+                    
+                    for match in matches:
+                        print(f"[INFO] 发现markdown格式图片数据")
+                        if match:
+                            # 提取base64部分（去掉data:image/xxx;base64,前缀）
+                            base64_data = match.split(',')[1] if ',' in match else match
+                            tensor = base64_to_tensor(base64_data)
+                            if tensor is not None:
+                                all_image_tensors.append(tensor)
+                                print(f"[INFO] ✅ 任务 {task_id} 成功解析markdown格式图片 1 张")
             
             # 记录该任务解析到的图片数量
             task_image_count_after = len(all_image_tensors)
